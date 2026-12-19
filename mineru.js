@@ -132,7 +132,7 @@ ZoteroMineru = {
 	getTaskKey(operation, task) {
 		// Parse each source PDF independently; derived notes/results belong to the parent.
 		let item = operation === "parse" ? task.attachment : (task.parentItem || task.sourceAttachment);
-		if (!item?.id) throw new Error("任务缺少有效的 Zotero 条目 ID");
+		if (!item?.id) throw new Error(this.isEnglishLocale() ? "Task is missing a valid Zotero item ID" : "任务缺少有效的 Zotero 条目 ID");
 		return `${operation}:${item.id}`;
 	},
 
@@ -150,7 +150,12 @@ ZoteroMineru = {
 		// Reserve queued tasks too, before the first await or modal confirmation.
 		let available = this.getAvailableTasks(operation, tasks);
 		if (!available.length) {
-			this.showAlert(window, "MinerU 任务正在进行", "所选条目的同类任务正在处理，请等待当前任务完成后再试。");
+			let isEn = this.isEnglishLocale();
+			this.showAlert(
+				window,
+				isEn ? "MinerU Task In Progress" : "MinerU 任务正在进行",
+				isEn ? "A task of the same type is already running for the selected items. Please wait for it to finish and try again." : "所选条目的同类任务正在处理，请等待当前任务完成后再试。"
+			);
 			return;
 		}
 		let keys = available.map(task => this.getTaskKey(operation, task));
@@ -297,6 +302,7 @@ ZoteroMineru = {
 		let doc = window.document;
 		doc.getElementById(this.ROOT_MENU_ID)?.remove();
 		doc.getElementById(this.CONTEXT_MENU_ID)?.remove();
+		doc.getElementById(this.REPARSE_MENU_ID)?.remove();
 		doc.getElementById(this.MARKDOWN_NOTE_MENU_ID)?.remove();
 		doc.getElementById(this.SUMMARY_MENU_ID)?.remove();
 		doc.getElementById(this.TRANSLATE_MENU_ID)?.remove();
@@ -381,24 +387,12 @@ ZoteroMineru = {
 		await parentItem.saveTx();
 	},
 
-	parentHasNoteWithTag(parentItem, tagName) {
-		if (!parentItem) return false;
-		let noteIDs = parentItem.getNotes();
-		for (let noteID of noteIDs) {
-			let noteItem = Zotero.Items.get(noteID);
-			if (!noteItem) continue;
-			let tags = noteItem.getTags();
-			if (tags.some((t) => t.tag === tagName)) return true;
-		}
-		return false;
-	},
-
 	parentHasAttachmentWithTag(parentItem, tagName) {
 		if (!parentItem) return false
 		let attachmentIDs = parentItem.getAttachments()
 		for (let attachmentID of attachmentIDs) {
 			let attachmentItem = Zotero.Items.get(attachmentID)
-			if (!attachmentItem) continue
+			if (!attachmentItem || attachmentItem.deleted) continue
 			let tags = attachmentItem.getTags()
 			if (tags.some((t) => t.tag === tagName)) return true
 		}
@@ -413,18 +407,6 @@ ZoteroMineru = {
 		if (["text/markdown", "text/html"].includes(contentType)) return true
 		let title = String(item.getField?.("title") || "").trim()
 		return /\.(md|markdown|html?)$/i.test(title)
-	},
-
-	findMineruParseMarkdownAttachment(parentItem) {
-		if (!parentItem?.isRegularItem?.()) return null
-		let attachmentIDs = parentItem.getAttachments()
-		for (let attachmentID of attachmentIDs) {
-			let attachmentItem = Zotero.Items.get(attachmentID)
-			if (this.isMineruParseMarkdownAttachment(attachmentItem)) {
-				return attachmentItem
-			}
-		}
-		return null
 	},
 
 	getParseResultKeys(source) {
@@ -513,38 +495,17 @@ ZoteroMineru = {
 	},
 
 	collectMarkdownToNoteTasks(selectedItems) {
-		let tasks = []
-		let seenAttachmentIDs = new Set()
-
-		let addTask = (sourceAttachment, parentItem) => {
-			if (!this.isMineruParseMarkdownAttachment(sourceAttachment)) return
-			if (seenAttachmentIDs.has(sourceAttachment.id)) return
-			if (parentItem && this.parentHasNoteWithTag(parentItem, "#MinerU-Parse")) return
-			seenAttachmentIDs.add(sourceAttachment.id)
-			tasks.push({ sourceAttachment, parentItem })
-		}
-
+		let tasks = this.collectDerivedTasks(selectedItems, {
+			kind: "note", tagName: "#MinerU-Parse",
+			isSource: item => this.isMineruParseMarkdownAttachment(item)
+		}).map(({ parentItem, mineruSource }) => ({ parentItem, sourceAttachment: mineruSource }));
+		let standalone = new Map();
 		for (let item of selectedItems) {
-			if (this.isMineruParseMarkdownAttachment(item)) {
-				let parentItem = item.parentItemID ? Zotero.Items.get(item.parentItemID) : null
-				addTask(item, parentItem)
-				continue
+			if (item && !item.deleted && !item.parentItemID && this.isMineruParseMarkdownAttachment(item)) {
+				standalone.set(item.id, { parentItem: null, sourceAttachment: item });
 			}
-
-			let parentItem = null
-			if (item.isRegularItem()) {
-				parentItem = item
-			}
-			else if (item.isAttachment() || item.isNote()) {
-				let parentID = item.parentItemID
-				parentItem = parentID ? Zotero.Items.get(parentID) : null
-			}
-			if (!parentItem?.isRegularItem?.()) continue
-
-			addTask(this.findMineruParseMarkdownAttachment(parentItem), parentItem)
 		}
-
-		return tasks
+		return tasks.concat([...standalone.values()]);
 	},
 	
 	showAlert(window, title, message) {
@@ -744,13 +705,14 @@ ZoteroMineru = {
 		this.reportParseStatus(statusContext);
 
 		try {
+			let isEn = this.isEnglishLocale();
 			this.reportParseStatus(statusContext, {
 				phase: "读取本地 PDF",
 				progress: 10
 			});
 			let filePath = attachment.getFilePath();
 			if (!filePath) {
-				throw new Error("附件文件不存在或尚未下载到本地");
+				throw new Error(isEn ? "Attachment file does not exist or has not been downloaded locally" : "附件文件不存在或尚未下载到本地");
 			}
 			
 			let fileBytes = await IOUtils.read(filePath);
@@ -780,13 +742,15 @@ ZoteroMineru = {
 				body: uploadPayload
 			});
 			if (applyUploadResult.code !== 0) {
-				throw new Error(`申请上传地址失败: ${applyUploadResult.msg || "unknown error"}`);
+				throw new Error(isEn
+					? `Failed to request upload URL: ${applyUploadResult.msg || "unknown error"}`
+					: `申请上传地址失败: ${applyUploadResult.msg || "unknown error"}`);
 			}
 			
 			let batchID = applyUploadResult?.data?.batch_id;
 			let uploadURL = applyUploadResult?.data?.file_urls?.[0];
 			if (!batchID || !uploadURL) {
-				throw new Error("官方 API 未返回 batch_id 或 upload_url");
+				throw new Error(isEn ? "MinerU API did not return batch_id or upload_url" : "官方 API 未返回 batch_id 或 upload_url");
 			}
 			
 			this.reportParseStatus(statusContext, {
@@ -801,9 +765,9 @@ ZoteroMineru = {
 				});
 				let uploadText = await uploadResponse.text();
 				if (!uploadResponse.ok) {
-					throw this.createHTTPError(uploadResponse, uploadText, "上传 PDF 失败");
+					throw this.createHTTPError(uploadResponse, uploadText, isEn ? "Failed to upload PDF" : "上传 PDF 失败");
 				}
-			}, settings.timeoutMS, "上传 PDF");
+			}, settings.timeoutMS, isEn ? "Upload PDF" : "上传 PDF");
 			
 			this.reportParseStatus(statusContext, {
 				phase: "等待 MinerU 解析",
@@ -821,7 +785,7 @@ ZoteroMineru = {
 			
 			let zipURL = result?.full_zip_url;
 			if (!zipURL) {
-				throw new Error("解析已完成，但未返回 full_zip_url");
+				throw new Error(isEn ? "Parsing completed, but MinerU did not return full_zip_url" : "解析已完成，但未返回 full_zip_url");
 			}
 			
 			this.reportParseStatus(statusContext, {
@@ -858,9 +822,10 @@ ZoteroMineru = {
 	},
 
 	normalizeDownloadURL(downloadURL, apiBaseURL) {
+		let isEn = this.isEnglishLocale();
 		let raw = (downloadURL || "").toString().trim();
 		if (!raw) {
-			throw new Error("下载链接为空");
+			throw new Error(isEn ? "Download URL is empty" : "下载链接为空");
 		}
 		if (raw.startsWith("//")) {
 			raw = `https:${raw}`;
@@ -870,10 +835,10 @@ ZoteroMineru = {
 			normalized = new URL(raw, `${apiBaseURL}/`);
 		}
 		catch (_e) {
-			throw new Error(`下载链接格式非法: ${raw.slice(0, 200)}`);
+			throw new Error(isEn ? `Invalid download URL: ${raw.slice(0, 200)}` : `下载链接格式非法: ${raw.slice(0, 200)}`);
 		}
 		if (!["http:", "https:"].includes(normalized.protocol)) {
-			throw new Error(`下载链接协议不支持: ${normalized.protocol}`);
+			throw new Error(isEn ? `Unsupported download URL protocol: ${normalized.protocol}` : `下载链接协议不支持: ${normalized.protocol}`);
 		}
 		return normalized.toString();
 	},
@@ -902,7 +867,9 @@ ZoteroMineru = {
 		let headers = new Headers();
 		if (withAuth && token) {
 			if (!this.canSendDownloadToken(url, apiBaseURL)) {
-				throw new Error("已阻止向非 API 同源 HTTPS 地址发送 Token");
+				throw new Error(this.isEnglishLocale()
+					? "Blocked sending token to a non-API-origin or non-HTTPS URL"
+					: "已阻止向非 API 同源 HTTPS 地址发送 Token");
 			}
 			headers.set("Authorization", `Bearer ${token}`);
 		}
@@ -916,6 +883,7 @@ ZoteroMineru = {
 	},
 
 	async downloadParseResultZip({ zipURL, apiBaseURL, token, timeoutMS = 120000, statusContext = null }) {
+		let isEn = this.isEnglishLocale();
 		let normalizedURL = this.normalizeDownloadURL(zipURL, apiBaseURL);
 		let candidates = [];
 		let addCandidate = (url, withAuth, label) => {
@@ -932,17 +900,19 @@ ZoteroMineru = {
 
 		if (normalizedURL.startsWith("http://")) {
 			let httpsURL = `https://${normalizedURL.slice("http://".length)}`;
-			addCandidate(httpsURL, false, "HTTPS 回退");
-			addCandidate(httpsURL, true, "HTTPS 回退（Bearer）");
+			addCandidate(httpsURL, false, isEn ? "HTTPS fallback" : "HTTPS 回退");
+			addCandidate(httpsURL, true, isEn ? "HTTPS fallback (Bearer)" : "HTTPS 回退（Bearer）");
 		}
-		addCandidate(normalizedURL, false, "直连下载");
-		addCandidate(normalizedURL, true, "直连下载（Bearer）");
+		addCandidate(normalizedURL, false, isEn ? "Direct download" : "直连下载");
+		addCandidate(normalizedURL, true, isEn ? "Direct download (Bearer)" : "直连下载（Bearer）");
 
 		let failures = [];
 		for (let i = 0; i < candidates.length; i++) {
 			let attempt = candidates[i];
 			this.reportParseStatus(statusContext, {
-				phase: `下载解析结果（${attempt.label}，${i + 1}/${candidates.length}）`,
+				phase: isEn
+					? `Downloading parsed results (${attempt.label}, ${i + 1}/${candidates.length})`
+					: `下载解析结果（${attempt.label}，${i + 1}/${candidates.length}）`,
 				progress: 75
 			});
 			try {
@@ -955,10 +925,10 @@ ZoteroMineru = {
 						signal
 					});
 					if (!response.ok) {
-						throw this.createHTTPError(response, await response.text(), "下载解析结果失败");
+						throw this.createHTTPError(response, await response.text(), isEn ? "Failed to download parsed results" : "下载解析结果失败");
 					}
 					return new Uint8Array(await response.arrayBuffer());
-				}, timeoutMS, "下载解析结果");
+				}, timeoutMS, isEn ? "Download parsed results" : "下载解析结果");
 			}
 			catch (e) {
 				let message = e?.message || String(e);
@@ -971,10 +941,13 @@ ZoteroMineru = {
 
 		let urlHint = this.maskURLForError(normalizedURL);
 		let reason = failures.length ? failures[failures.length - 1] : "unknown";
-		throw new Error(`下载解析结果网络失败 (${urlHint})：${reason}`);
+		throw new Error(isEn
+			? `Failed to download parsed results (${urlHint}): ${reason}`
+			: `下载解析结果网络失败 (${urlHint})：${reason}`);
 	},
 		
 	async requestMineruJSON({ url, token, method = "GET", body = null, timeoutMS = 120000 }) {
+		let isEn = this.isEnglishLocale();
 		let headers = new Headers({
 			"Accept": "application/json",
 			"Authorization": `Bearer ${token}`
@@ -992,18 +965,21 @@ ZoteroMineru = {
 			let response = await fetch(url, { ...requestOptions, signal });
 			let responseText = await response.text();
 			if (!response.ok) {
-				throw this.createHTTPError(response, responseText, "官方 API 请求失败");
+				throw this.createHTTPError(response, responseText, isEn ? "MinerU API request failed" : "官方 API 请求失败");
 			}
 			try {
 				return JSON.parse(responseText);
 			}
 			catch (_e) {
-				throw new Error(`官方 API 返回的 JSON 无法解析: ${responseText.slice(0, 500)}`);
+				throw new Error(isEn
+					? `MinerU API returned invalid JSON: ${responseText.slice(0, 500)}`
+					: `官方 API 返回的 JSON 无法解析: ${responseText.slice(0, 500)}`);
 			}
-		}, timeoutMS, "MinerU API 请求");
+		}, timeoutMS, isEn ? "MinerU API request" : "MinerU API 请求");
 	},
 	
 	async pollMineruExtractResult({ apiBaseURL, token, batchID, dataID, timeoutMS, pollIntervalMS, statusContext = null }) {
+		let isEn = this.isEnglishLocale();
 		let startTime = Date.now();
 		let lastState = "";
 		while (Date.now() - startTime < timeoutMS) {
@@ -1013,7 +989,9 @@ ZoteroMineru = {
 				timeoutMS: Math.max(1, timeoutMS - (Date.now() - startTime))
 			});
 			if (statusResult.code !== 0) {
-				throw new Error(`查询解析状态失败: ${statusResult.msg || "unknown error"}`);
+				throw new Error(isEn
+					? `Failed to query parsing status: ${statusResult.msg || "unknown error"}`
+					: `查询解析状态失败: ${statusResult.msg || "unknown error"}`);
 			}
 			
 			let extractResults = statusResult?.data?.extract_result || [];
@@ -1029,13 +1007,15 @@ ZoteroMineru = {
 				return result;
 			}
 			if (result?.state === "failed") {
-				throw new Error(result.err_msg || "MinerU 解析失败");
+				throw new Error(result.err_msg || (isEn ? "MinerU parsing failed" : "MinerU 解析失败"));
 			}
 			
 			let remainingMS = timeoutMS - (Date.now() - startTime);
 			if (remainingMS > 0) await Zotero.Promise.delay(Math.min(pollIntervalMS, remainingMS));
 		}
-		throw new Error(`MinerU 解析超时，最后状态: ${lastState || "unknown"}`);
+		throw new Error(isEn
+			? `MinerU parsing timed out (last status: ${lastState || "unknown"})`
+			: `MinerU 解析超时，最后状态: ${lastState || "unknown"}`);
 	},
 	
 	async extractNoteContentFromMineruZip(zipBytes, originalFileName, options = {}) {
@@ -1052,7 +1032,7 @@ ZoteroMineru = {
 			zipReader.open(this.pathToNSIFile(zipPath));
 			let markdownEntryName = this.pickMarkdownEntry(zipReader, originalFileName);
 			if (!markdownEntryName) {
-				throw new Error("结果 ZIP 中没有找到 Markdown 文件");
+				throw new Error(this.isEnglishLocale() ? "No Markdown file found in result ZIP" : "结果 ZIP 中没有找到 Markdown 文件");
 			}
 
 			let markdownBytes = await this.readZipEntryBytes(zipReader, tempDir, markdownEntryName);
@@ -1131,15 +1111,13 @@ ZoteroMineru = {
 			}
 			let id = `img-${embeddedImages.length + 1}`;
 			let marker = `zotero-mineru-image://${id}`;
-			let dataURI = `data:${mimeType};base64,${this.bytesToBase64(bytes)}`;
 			let imageData = {
 				id,
 				marker,
 				entryName,
 				fileName: this.fileNameFromPath(entryName),
 				mimeType,
-				bytes,
-				dataURI
+				bytes
 			};
 			embeddedImages.push(imageData);
 			embeddedByEntry.set(cacheKey, imageData);
@@ -1319,6 +1297,10 @@ ZoteroMineru = {
 		return "application/octet-stream";
 	},
 
+	imageDataURI(image) {
+		return `data:${image.mimeType};base64,${this.bytesToBase64(image.bytes)}`;
+	},
+
 	bytesToBase64(bytes) {
 		let binary = "";
 		let chunkSize = 0x8000;
@@ -1327,7 +1309,7 @@ ZoteroMineru = {
 			binary += String.fromCharCode.apply(null, chunk);
 		}
 		if (typeof btoa !== "function") {
-			throw new Error("当前环境不支持 btoa，无法内嵌图片资源");
+			throw new Error(this.isEnglishLocale() ? "btoa is unavailable in this environment; cannot embed images" : "当前环境不支持 btoa，无法内嵌图片资源");
 		}
 		return btoa(binary);
 	},
@@ -2057,6 +2039,7 @@ ZoteroMineru = {
 			return token;
 		});
 
+		let linkTokens = [];
 		escaped = escaped.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, label, target) => {
 			let info = this.parseMarkdownImageTarget(target);
 			if (!this.isSafeDocumentURL(info.url)) return label;
@@ -2064,14 +2047,22 @@ ZoteroMineru = {
 			let titleAttr = info.title
 				? ` title="${this.escapeHTML(info.title)}"`
 				: "";
-			return `<a href="${href}"${titleAttr}>${label}</a>`;
+			let token = `@@L${linkTokens.length}@@`;
+			linkTokens.push(`<a href="${href}"${titleAttr}>`);
+			return `${token}${label}</a>`;
 		});
 		escaped = escaped
-			.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-			.replace(/__([^_]+)__/g, "<strong>$1</strong>");
+			.replace(/(?<!\*)\*\*\*(?=\S)([^*]+?)(?<=\S)\*\*\*(?!\*)/g, "<strong><em>$1</em></strong>")
+			.replace(/(?<![\p{L}\p{N}_])___(?=\S)([^_]+?)(?<=\S)___(?![\p{L}\p{N}_])/gu, "<strong><em>$1</em></strong>")
+			.replace(/(?<!\*)\*\*(?=\S)((?:[^*]|\*(?!\*))+?)(?<=\S)\*\*(?!\*)/g, "<strong>$1</strong>")
+			.replace(/(?<![\p{L}\p{N}_])__(?=\S)((?:[^_]|_(?!_))+?)(?<=\S)__(?![\p{L}\p{N}_])/gu, "<strong>$1</strong>")
+			.replace(/(?<!~)~~(?=\S)((?:[^~]|~(?!~))+?)(?<=\S)~~(?!~)/g, "<s>$1</s>")
+			.replace(/(?<!\*)\*(?=\S)([^*]+?)(?<=\S)\*(?!\*)/g, "<em>$1</em>")
+			.replace(/(?<![\p{L}\p{N}_])_(?=\S)([^_]+?)(?<=\S)_(?![\p{L}\p{N}_])/gu, "<em>$1</em>");
 		// Keep punctuation escaped through Markdown parsing, then display it as text.
 		escaped = escaped.replace(/&amp;#(35|36|38|42|43|45|46|60|62|91|92|93|95|96|124|126);/g, "&#$1;");
 
+		escaped = escaped.replace(/@@L(\d+)@@/g, (_m, idx) => linkTokens[Number(idx)] || "");
 		escaped = escaped.replace(/@@I(\d+)@@/g, (_m, idx) => imageTokens[Number(idx)] || "");
 		escaped = escaped.replace(/@@M(\d+)@@/g, (_m, idx) => mathTokens[Number(idx)] || "");
 		escaped = escaped.replace(/@@C(\d+)@@/g, (match, idx) => codeTokens[Number(idx)] || match);
@@ -2270,6 +2261,7 @@ ZoteroMineru = {
 			note.setNote(noteHTML);
 			this.trySetNoteTitle(note, noteTitle);
 			note.addTag("#MinerU-Parse", 0);
+			if (attachment.key) note.addTag(this.DERIVED_SOURCE_TAG_PREFIX + attachment.key, 1);
 			await note.saveTx();
 			await this.tagResultParent(parentItem, "#MinerU-Parse");
 	},
@@ -2485,7 +2477,7 @@ ZoteroMineru = {
 				image
 			});
 			if (!attachmentKey) {
-				html = this.replaceImageMarkerWithDataURI(html, image.marker, image.dataURI);
+				html = this.replaceImageMarkerWithDataURI(html, image.marker, this.imageDataURI(image));
 				fallbackCount++;
 				continue;
 			}
@@ -2500,7 +2492,7 @@ ZoteroMineru = {
 		}
 		for (let image of embeddedImages) {
 			if (html.includes(image.marker)) {
-				html = this.replaceImageMarkerWithDataURI(html, image.marker, image.dataURI);
+				html = this.replaceImageMarkerWithDataURI(html, image.marker, this.imageDataURI(image));
 				fallbackCount++;
 			}
 		}
@@ -2515,19 +2507,20 @@ ZoteroMineru = {
 		let normalizedRef = this.normalizeArchiveReference(resourceURL)
 		if (!normalizedRef || this.isExternalResourceURL(normalizedRef)) return ""
 		normalizedRef = normalizedRef.replace(/\\/g, "/");
+		let isEn = this.isEnglishLocale();
 		if (normalizedRef.startsWith("/") || /[:\u0000-\u001f\u007f]/.test(normalizedRef)) {
-			throw new Error("图片路径必须位于附件目录内");
+			throw new Error(isEn ? "Image path must stay within the attachment directory" : "图片路径必须位于附件目录内");
 		}
 		let parts = [];
 		for (let part of normalizedRef.split("/")) {
 			if (!part || part === ".") continue;
 			if (part === "..") {
-				if (!parts.length) throw new Error("图片路径超出附件目录");
+				if (!parts.length) throw new Error(isEn ? "Image path escapes the attachment directory" : "图片路径超出附件目录");
 				parts.pop();
 			}
 			else {
 				// Windows strips trailing dots/spaces when opening a file.
-				if (/[. ]$/.test(part)) throw new Error("图片路径包含不安全的目录或文件名");
+				if (/[. ]$/.test(part)) throw new Error(isEn ? "Image path contains an unsafe folder or file name" : "图片路径包含不安全的目录或文件名");
 				parts.push(part);
 			}
 		}
@@ -2552,24 +2545,23 @@ ZoteroMineru = {
 			}
 			let id = `img-${embeddedImages.length + 1}`
 			let marker = `zotero-mineru-image://${id}`
-			let dataURI = `data:${mimeType};base64,${this.bytesToBase64(bytes)}`
 			let imageData = {
 				id,
 				marker,
 				entryName: imagePath,
 				fileName: imagePath.startsWith("data:") ? `image-${embeddedImages.length + 1}.${this.guessImageExtension(mimeType)}` : this.fileNameFromPath(imagePath),
 				mimeType,
-				bytes,
-				dataURI
+				bytes
 			}
 			embeddedImages.push(imageData)
 			embeddedByPath.set(cacheKey, imageData)
 			return imageData
 		}
 		let resolveImage = async (resourceURL) => {
+			let isEn = this.isEnglishLocale();
 			if (/^data:image\//i.test(resourceURL)) {
 				let match = resourceURL.match(/^data:(image\/[\w.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i);
-				if (!match) throw new Error("不支持的内嵌图片格式");
+				if (!match) throw new Error(isEn ? "Unsupported embedded image format" : "不支持的内嵌图片格式");
 				let binary = atob(match[2].replace(/\s/g, ""));
 				return addEmbedded(resourceURL, match[1], Uint8Array.from(binary, ch => ch.charCodeAt(0)));
 			}
@@ -2586,7 +2578,9 @@ ZoteroMineru = {
 				return addEmbedded(imagePath, mimeType, bytes)
 			}
 			catch (e) {
-				throw new Error(`图片读取失败：${imagePath} (${e.message || e})`)
+				throw new Error(isEn
+					? `Failed to read image: ${imagePath} (${e.message || e})`
+					: `图片读取失败：${imagePath} (${e.message || e})`)
 			}
 		}
 
@@ -2636,7 +2630,7 @@ ZoteroMineru = {
 		let includeImages = options.includeImages === true
 		let markdownPath = await markdownAttachment.getFilePath()
 		if (!markdownPath) {
-			throw new Error("MinerU 解析附件文件不存在")
+			throw new Error(this.isEnglishLocale() ? "MinerU parsed attachment file does not exist" : "MinerU 解析附件文件不存在")
 		}
 		let fileBytes = await IOUtils.read(markdownPath)
 		let markdownText = this.decodeDocumentMarkdown(new TextDecoder("utf-8").decode(fileBytes), markdownPath)
@@ -2681,7 +2675,7 @@ ZoteroMineru = {
 						parentItemID: noteID
 					}),
 					15000,
-					"导入内嵌图片"
+					this.isEnglishLocale() ? "Import embedded image" : "导入内嵌图片"
 				);
 				return attachmentItem?.key || null;
 			}
@@ -2728,7 +2722,7 @@ ZoteroMineru = {
 		throw error;
 	},
 
-	async withRequestTimeout(taskFactory, timeoutMS = 120000, label = "网络请求") {
+	async withRequestTimeout(taskFactory, timeoutMS = 120000, label = this.isEnglishLocale() ? "Network request" : "网络请求") {
 		let controller = this.createAbortController();
 		try {
 			// The callback must consume the response body before returning.
@@ -2930,11 +2924,12 @@ ZoteroMineru = {
 		return content.trim();
 	},
 
-	async withTimeout(taskFactory, timeoutMS, label = "任务") {
+	async withTimeout(taskFactory, timeoutMS, label = this.isEnglishLocale() ? "Task" : "任务") {
 		let timeoutID = null;
 		let timeoutPromise = new Promise((_, reject) => {
 			timeoutID = setTimeout(() => {
-				let error = new Error(`${label}超时（${Math.ceil(timeoutMS / 1000)}秒）`);
+				let seconds = Math.ceil(timeoutMS / 1000);
+				let error = new Error(this.isEnglishLocale() ? `${label} timed out (${seconds}s)` : `${label}超时（${seconds}秒）`);
 				error.name = "TimeoutError";
 				error.code = "ETIMEDOUT";
 				error.timeoutMS = timeoutMS;
@@ -2958,11 +2953,13 @@ ZoteroMineru = {
 		return !!(error && (error.name === "TimeoutError" || error.code === "ETIMEDOUT"));
 	},
 
-	formatUserFacingError(error, fallbackMessage = "执行失败") {
+	formatUserFacingError(error, fallbackMessage = this.isEnglishLocale() ? "Execution failed" : "执行失败") {
 		let message = error?.message || String(error || fallbackMessage)
 		if (!message) return fallbackMessage
 		if (this.isTimeoutError(error)) {
-			return `${message}。可尝试减小“翻译并发请求数”或“翻译分段字符数”后重试。`
+			return this.isEnglishLocale()
+				? `${message}. Try reducing "Translation Concurrency" or "Translation Chunk Size" and retry.`
+				: `${message}。可尝试减小“翻译并发请求数”或“翻译分段字符数”后重试。`
 		}
 		return message
 	},
@@ -3101,10 +3098,11 @@ ZoteroMineru = {
 	},
 
 	async readSourceMarkdown(attachment) {
+		let isEn = this.isEnglishLocale();
 		let filePath = await attachment.getFilePath();
-		if (!filePath) throw new Error("MinerU 解析附件文件不存在");
+		if (!filePath) throw new Error(isEn ? "MinerU parsed attachment file does not exist" : "MinerU 解析附件文件不存在");
 		let isHTML = /\.html?$/i.test(filePath);
-		if (!isHTML && !/\.(md|markdown)$/i.test(filePath)) throw new Error("请选择 MinerU 解析 Markdown 或 HTML 附件");
+		if (!isHTML && !/\.(md|markdown)$/i.test(filePath)) throw new Error(isEn ? "Please select a MinerU parsed Markdown or HTML attachment" : "请选择 MinerU 解析 Markdown 或 HTML 附件");
 		let bytes;
 		try {
 			if (isHTML) {
@@ -3127,7 +3125,11 @@ ZoteroMineru = {
 			}
 			bytes = await IOUtils.read(filePath);
 		}
-		catch (e) { throw new Error(`无法读取原始 Markdown：${filePath}。请重新解析 PDF。`); }
+		catch (e) {
+			throw new Error(isEn
+				? `Could not read original Markdown: ${filePath}. Please reparse the PDF.`
+				: `无法读取原始 Markdown：${filePath}。请重新解析 PDF。`);
+		}
 		let markdown = new TextDecoder("utf-8").decode(bytes);
 		this.log(`Source Markdown: ${filePath}; characters: ${markdown.length}`);
 		return { filePath, markdown };
@@ -3135,9 +3137,10 @@ ZoteroMineru = {
 
 	decodeDocumentMarkdown(content, path = "") {
 		if (!/\.html?$/i.test(path)) return content;
+		let isEn = this.isEnglishLocale();
 		let source = this.readDocumentMetadata(content);
-		if (!source) throw new Error("HTML 附件缺少 MinerU 源文本，请重新解析");
-		if (typeof source.markdown !== "string") throw new Error("HTML 源文本无效");
+		if (!source) throw new Error(isEn ? "HTML attachment is missing MinerU source text. Please reparse the PDF." : "HTML 附件缺少 MinerU 源文本，请重新解析");
+		if (typeof source.markdown !== "string") throw new Error(isEn ? "HTML source text is invalid" : "HTML 源文本无效");
 		return source.markdown;
 	},
 
@@ -3268,7 +3271,7 @@ ZoteroMineru = {
 		let imageTokens = [];
 		let token = (src, alt = "", original = "") => {
 			if (!/^(images\/|data:image\/|https?:\/\/)/i.test(src) || !this.isSafeDocumentURL(src, true)) {
-				throw new Error("不支持的图片引用：" + src.slice(0, 100));
+				throw new Error((this.isEnglishLocale() ? "Unsupported image reference: " : "不支持的图片引用：") + src.slice(0, 100));
 			}
 			let key = "MINERUIMAGETOKEN" + imageTokens.length + "END";
 			let editAttribute = editable ? ' data-mineru-image="' + this.escapeHTML(original) + '"' : "";
@@ -3307,23 +3310,28 @@ ZoteroMineru = {
 	prepareDocumentAttachment({ title, markdown, images = [], format = "md", imageMode = "folder", pairs = null, keepMarkdown = false, notice = "", firstImageIndex = 1 }) {
 		if (format === "md") imageMode = "folder";
 		let fileMap = new Map();
+		let isEn = this.isEnglishLocale();
+		// Share one lookup across the companion Markdown, rendered document and both columns.
+		let byMarker = new Map();
+		for (let [index, image] of images.entries()) {
+			if (!image.bytes?.length) throw new Error((isEn ? "Missing image data: " : "图片数据缺失：") + image.fileName);
+			let name = "image-" + (firstImageIndex + index) + "." + this.guessImageExtension(image.mimeType, image.fileName);
+			byMarker.set(image.marker, { image, name });
+		}
 		let replaceImages = (text, mode = imageMode) => {
 			let result = String(text || "");
-			for (let [index, image] of images.entries()) {
-				if (!image.bytes?.length) throw new Error("图片数据缺失：" + image.fileName);
-				let name = "image-" + (firstImageIndex + index) + "." + this.guessImageExtension(image.mimeType, image.fileName);
-				let url = mode === "inline"
-					? "data:" + image.mimeType + ";base64," + this.bytesToBase64(image.bytes)
-					: "images/" + name;
-				let markerPattern = new RegExp(this.escapeRegExp(image.marker) + "(?![0-9])", "g");
-				result = this.replaceOutsideMarkdownLiterals(result, markerPattern, () => {
-					if (mode !== "inline") fileMap.set(name, image.bytes);
-					return url;
+			if (byMarker.size && result.includes("zotero-mineru-image://")) {
+				result = this.replaceOutsideMarkdownLiterals(result, /zotero-mineru-image:\/\/img-\d+/g, ([marker]) => {
+					let entry = byMarker.get(marker);
+					if (!entry) return marker;
+					if (mode === "inline") return entry.url ??= this.imageDataURI(entry.image);
+					fileMap.set(entry.name, entry.image.bytes);
+					return "images/" + entry.name;
 				});
 			}
 			let validate = url => {
-				if (!/^(images\/image-\d+\.[a-z0-9]+|data:image\/|https?:\/\/)/i.test(url)) throw new Error("图片未能读取：" + url.slice(0, 120));
-				if (url.startsWith("images/") && !fileMap.has(url.slice(7))) throw new Error("图片数据缺失：" + url);
+				if (!/^(images\/image-\d+\.[a-z0-9]+|data:image\/|https?:\/\/)/i.test(url)) throw new Error((isEn ? "Image could not be read: " : "图片未能读取：") + url.slice(0, 120));
+				if (url.startsWith("images/") && !fileMap.has(url.slice(7))) throw new Error((isEn ? "Missing image data: " : "图片数据缺失：") + url);
 			};
 			let literals = this.getMarkdownLiteralRanges(result);
 			for (let match of this.matchesOutsideMarkdownLiterals(result, /!\[[^\]]*\]\(([^)]+)\)/g, literals)) validate(this.parseMarkdownImageTarget(match[1]).url);
@@ -3424,83 +3432,153 @@ ZoteroMineru = {
 	parseOptionalJSONObject(rawValue, fieldLabel) {
 		let normalized = String(rawValue || "").trim();
 		if (!normalized) return {};
+		let isEn = this.isEnglishLocale();
 		let parsed;
 		try {
 			parsed = JSON.parse(normalized);
 		}
 		catch (e) {
-			throw new Error(`${fieldLabel} 不是合法 JSON：${e.message || e}`);
+			throw new Error(isEn
+				? `${fieldLabel} is not valid JSON: ${e.message || e}`
+				: `${fieldLabel} 不是合法 JSON：${e.message || e}`);
 		}
 		if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") {
-			throw new Error(`${fieldLabel} 必须是 JSON 对象`);
+			throw new Error(isEn
+				? `${fieldLabel} must be a JSON object`
+				: `${fieldLabel} 必须是 JSON 对象`);
 		}
 		return parsed;
 	},
 
-	mergeRequestPayload(basePayload, extraPayload, reservedKeys = []) {
+	mergeRequestPayload(basePayload, extraPayload, reservedKeys = [], fieldLabel = null) {
 		let mergedPayload = { ...basePayload };
 		if (!extraPayload || typeof extraPayload !== "object") {
 			return mergedPayload;
 		}
+		let isEn = this.isEnglishLocale();
+		let label = fieldLabel || (isEn ? "Extra JSON parameters" : "额外 JSON 参数");
 		for (let [key, value] of Object.entries(extraPayload)) {
 			if (reservedKeys.includes(key)) {
-				throw new Error(`翻译额外 JSON 参数不能覆盖保留字段：${reservedKeys.join(", ")}`);
+				throw new Error(isEn
+					? `${label} cannot override reserved fields: ${reservedKeys.join(", ")}`
+					: `${label}不能覆盖保留字段：${reservedKeys.join(", ")}`);
 			}
 			mergedPayload[key] = value;
 		}
 		return mergedPayload;
 	},
 
-	collectSummaryTasks(selectedItems) {
-		let tasks = [];
-		let seenParentIDs = new Set();
-		let selectedSources = new Map();
-		for (let item of selectedItems) {
-			if (item.isAttachment?.() && item.parentItemID && item.getTags?.().some(t => t.tag === "#MinerU-Parse")) {
-				if (!selectedSources.has(item.parentItemID)) selectedSources.set(item.parentItemID, item);
+	getDerivedSourceKeys(sourceAttachment, parentItem, explicit = false, relatedParses = null) {
+		let keys = new Set();
+		if (sourceAttachment?.key) keys.add(sourceAttachment.key);
+		if (explicit) return keys;
+		if (Array.isArray(relatedParses)) {
+			for (let parse of relatedParses) {
+				if (parse?.key) keys.add(parse.key);
 			}
 		}
+		if (!parentItem || !sourceAttachment) return keys;
+		let sourcePDFKey = this.getParseSourceKey(sourceAttachment);
+		if (!sourcePDFKey) return keys;
+		for (let id of parentItem.getAttachments()) {
+			let sibling = Zotero.Items.get(id);
+			if (!sibling || sibling.deleted || !sibling.isAttachment?.()) continue;
+			if (!sibling.getTags?.().some(t => t.tag === "#MinerU-Parse")) continue;
+			if (sibling.key && this.getParseSourceKey(sibling) === sourcePDFKey) keys.add(sibling.key);
+		}
+		return keys;
+	},
+
+	hasDerivedResultForSource(parentItem, kind, tagName, sourceAttachment, { explicit = false, relatedParses = null } = {}) {
+		if (!parentItem) return false;
+		let ids = kind === "note" ? parentItem.getNotes() : parentItem.getAttachments();
+		let results = [];
+		for (let id of ids) {
+			let item = Zotero.Items.get(id);
+			if (!item || item.deleted) continue;
+			if ((item.getTags?.() || []).some((t) => t.tag === tagName)) {
+				results.push(item);
+			}
+		}
+		if (!results.length) return false;
+		let sourceKeys = this.getDerivedSourceKeys(sourceAttachment, parentItem, explicit, relatedParses);
+		if (sourceKeys.size && results.some(item => item.getTags().some(t =>
+			t.tag.startsWith(this.DERIVED_SOURCE_TAG_PREFIX) && sourceKeys.has(t.tag.slice(this.DERIVED_SOURCE_TAG_PREFIX.length))))) {
+			return true;
+		}
+		return results.some(item => !item.getTags().some(t => t.tag.startsWith(this.DERIVED_SOURCE_TAG_PREFIX)));
+	},
+
+	collectDerivedTasks(selectedItems, { kind, tagName, includeSourceType = false,
+		isSource = item => item.isAttachment?.() && item.getTags?.().some(t => t.tag === "#MinerU-Parse") }) {
+		let tasks = [];
+		let seenParentIDs = new Set();
+		// An explicitly selected parse attachment takes priority over a PDF or parent selection.
+		let selectedSources = new Map();
+		let selectedPDFs = new Map();
 		for (let item of selectedItems) {
+			if (!item || item.deleted || !item.parentItemID) continue;
+			if (isSource(item)) {
+				if (!selectedSources.has(item.parentItemID)) selectedSources.set(item.parentItemID, item);
+			} else if (item.isPDFAttachment?.()) {
+				if (!selectedPDFs.has(item.parentItemID)) selectedPDFs.set(item.parentItemID, item);
+			}
+		}
+		let newest = (a, b) => String(b.dateAdded || "").localeCompare(String(a.dateAdded || "")) || ((b.id || 0) - (a.id || 0));
+		for (let item of selectedItems) {
+			if (!item || item.deleted) continue;
 			let parentItem = null;
-			if (item.isNote()) {
+			if (item.isNote?.()) {
 				let pid = item.parentItemID;
 				parentItem = pid ? Zotero.Items.get(pid) : null;
-			} else if (item.isRegularItem()) {
+			} else if (item.isRegularItem?.()) {
 				parentItem = item;
-			} else if (item.isAttachment()) {
+			} else if (item.isAttachment?.()) {
 				let pid = item.parentItemID;
 				parentItem = pid ? Zotero.Items.get(pid) : null;
 			}
-			if (!parentItem || !parentItem.isRegularItem()) continue;
+			if (!parentItem || parentItem.deleted || !parentItem.isRegularItem?.()) continue;
 			if (seenParentIDs.has(parentItem.id)) continue;
 			seenParentIDs.add(parentItem.id);
 
-			let mineruSource = selectedSources.get(parentItem.id) || null
-			let mineruSourceType = "attachment"
+			let attachments = parentItem.getAttachments().map(id => Zotero.Items.get(id)).filter(child => child && !child.deleted);
+			let mineruSource = null;
+			let explicitSource = selectedSources.get(parentItem.id);
+			let selectedPDF = selectedPDFs.get(parentItem.id);
 
-			// Check attachments first (new format: .md file)
-			let attachmentIDs = parentItem.getAttachments()
-			for (let attachmentID of attachmentIDs) {
-				if (mineruSource) break
-				let attachmentItem = Zotero.Items.get(attachmentID)
-				if (!attachmentItem) continue
-				let tags = attachmentItem.getTags()
-				if (tags.some((t) => t.tag === "#MinerU-Parse")) {
-					mineruSource = attachmentItem
-					mineruSourceType = "attachment"
-					break
+			if (explicitSource) {
+				if (!this.hasDerivedResultForSource(parentItem, kind, tagName, explicitSource, { explicit: true })) {
+					mineruSource = explicitSource;
+				}
+			} else if (selectedPDF) {
+				let matching = this.findParseResults(selectedPDF, attachments).sort(newest);
+				if (matching.length && !this.hasDerivedResultForSource(parentItem, kind, tagName, matching[0], { relatedParses: matching })) {
+					mineruSource = matching[0];
+				}
+			} else {
+				for (let attachmentItem of attachments.filter(isSource).sort(newest)) {
+					if (!this.hasDerivedResultForSource(parentItem, kind, tagName, attachmentItem)) {
+						mineruSource = attachmentItem;
+						break;
+					}
 				}
 			}
 
-
 			if (mineruSource) {
-				let hasSummary = this.parentHasNoteWithTag(parentItem, "#MinerU-Summary");
-				if (!hasSummary) {
-					tasks.push({ parentItem, mineruSource, mineruSourceType });
-				}
+				tasks.push(includeSourceType
+					? { parentItem, mineruSource, mineruSourceType: "attachment" }
+					: { parentItem, mineruSource });
 			}
 		}
 		return tasks;
+	},
+
+	collectSummaryTasks(selectedItems) {
+		return this.collectDerivedTasks(selectedItems, {
+			kind: "note",
+			tagName: "#MinerU-Summary",
+			includeSourceType: true
+		});
 	},
 
 	async handleMarkdownToNoteCommand({ window = null, selectedItems = null } = {}) {
@@ -3600,10 +3678,12 @@ ZoteroMineru = {
 			return;
 		}
 		try {
+			let fieldLabel = isEn ? "Summary extra JSON parameters" : "总结额外 JSON 参数";
 			llmSettings.summaryRequestParams = this.parseOptionalJSONObject(
 				llmSettings.summaryRequestJSON,
-				isEn ? "Summary extra JSON parameters" : "总结额外 JSON 参数"
+				fieldLabel
 			);
+			this.mergeRequestPayload({}, llmSettings.summaryRequestParams, ["model", "messages"], fieldLabel);
 		} catch (e) {
 			this.showAlert(window, "MinerU", e.message || String(e));
 			return;
@@ -3706,14 +3786,21 @@ ZoteroMineru = {
 	},
 
 	async summarizeFullDocument(plainText, llmSettings, language, onProgress = null) {
+		let isEn = this.isEnglishLocale();
 		let input = plainText;
 		let round = 0;
 		while (input.length > 60000) {
-			if (round >= 6) throw new Error("长文总结汇总轮次过多，请调整总结 Prompt 使分段结果更简洁后重试。");
+			if (round >= 6) {
+				throw new Error(isEn
+					? "Too many summary synthesis rounds. Please adjust the summary prompt for more concise results and retry."
+					: "长文总结汇总轮次过多，请调整总结 Prompt 使分段结果更简洁后重试。");
+			}
 			let chunks = this.splitSummaryText(input);
 			let summaries = [];
 			for (let index = 0; index < chunks.length; index++) {
-				onProgress?.(`分段总结 ${index + 1}/${chunks.length}，第 ${round + 1} 轮`);
+				onProgress?.(isEn
+					? `Summarizing part ${index + 1}/${chunks.length} (round ${round + 1})`
+					: `分段总结 ${index + 1}/${chunks.length}，第 ${round + 1} 轮`);
 				let summary = await this.callLLMForSummary(chunks[index], llmSettings, language, {
 					stage: round ? "merge" : "chunk", part: index + 1, total: chunks.length
 				});
@@ -3721,12 +3808,14 @@ ZoteroMineru = {
 			}
 			let combined = summaries.join("\n\n");
 			if (combined.length >= input.length) {
-				throw new Error("分段总结未能缩短内容，请调整总结 Prompt 使结果更简洁后重试。");
+				throw new Error(isEn
+					? "Chunk summaries did not shorten the text. Please adjust the summary prompt for more concise results and retry."
+					: "分段总结未能缩短内容，请调整总结 Prompt 使结果更简洁后重试。");
 			}
 			input = combined;
 			round++;
 		}
-		onProgress?.(round ? "汇总全文总结" : "调用 LLM");
+		onProgress?.(round ? (isEn ? "Synthesizing full summary" : "汇总全文总结") : (isEn ? "Calling LLM" : "调用 LLM"));
 		return await this.callLLMForSummary(input, llmSettings, language, { stage: round ? "merge" : "document" });
 	},
 
@@ -3786,6 +3875,7 @@ Ensure the summary is accurate, concise, and faithful to the original content. D
 			userMessage = `Synthesize the following partial research notes into a concise, coherent summary in ${language}, following the requested summary format. Preserve key findings and limitations, resolve repetition, and do not invent missing information.\n\n${plainText}`;
 		}
 
+		let isEn = this.isEnglishLocale();
 		let payload = {
 			model: llmSettings.model,
 			messages: [
@@ -3798,7 +3888,8 @@ Ensure the summary is accurate, concise, and faithful to the original content. D
 		payload = this.mergeRequestPayload(
 			payload,
 			llmSettings.summaryRequestParams,
-			["model", "messages"]
+			["model", "messages"],
+			isEn ? "Summary extra JSON parameters" : "总结额外 JSON 参数"
 		);
 
 		let doFetch = async (signal) => {
@@ -3815,7 +3906,7 @@ Ensure the summary is accurate, concise, and faithful to the original content. D
 
 			if (!response.ok) {
 				let errText = typeof response.text === "function" ? await response.text() : "";
-				throw this.createHTTPError(response, errText, "LLM API 请求失败");
+				throw this.createHTTPError(response, errText, isEn ? "LLM API request failed" : "LLM API 请求失败");
 			}
 
 			let result;
@@ -3826,7 +3917,6 @@ Ensure the summary is accurate, concise, and faithful to the original content. D
 				try {
 					result = await response.json();
 				} catch (e) {
-					let isEn = typeof this.isEnglishLocale === "function" && this.isEnglishLocale();
 					throw new Error(isEn ? `LLM API returned invalid JSON: ${e.message || e}` : `LLM API 返回的不是有效 JSON：${e.message || e}`);
 				}
 			} else {
@@ -3835,11 +3925,11 @@ Ensure the summary is accurate, concise, and faithful to the original content. D
 			return this.getLLMResponseContent(result);
 		};
 
-		return await this.withRequestTimeout(doFetch, 120000, "LLM API 请求");
+		return await this.withRequestTimeout(doFetch, 120000, isEn ? "LLM API request" : "LLM API 请求");
 	},
 
 	async saveSummaryAsNote({ parentItem, sourceAttachment, summaryText }) {
-		let parentTitle = parentItem.getField("title") || "未知文献";
+		let parentTitle = parentItem.getField("title") || (this.isEnglishLocale() ? "Unknown literature" : "未知文献");
 		let noteTitle = `AI Summary ${parentTitle}`;
 		let summaryHTML = this.convertMarkdownToBasicHTML(summaryText);
 		let noteHTML = this.ensureNoteTitleInHTML(summaryHTML, noteTitle);
@@ -3858,54 +3948,10 @@ Ensure the summary is accurate, concise, and faithful to the original content. D
 	// ==================== Translation Feature ====================
 
 	collectTranslateTasks(selectedItems) {
-		let tasks = []
-		let seenParentIDs = new Set()
-		// An explicitly selected parse attachment takes priority over its parent selection.
-		let selectedSources = new Map()
-		for (let item of selectedItems) {
-			if (item.isAttachment?.() && item.parentItemID &&
-				item.getTags?.().some(t => t.tag === "#MinerU-Parse")) {
-				if (!selectedSources.has(item.parentItemID)) selectedSources.set(item.parentItemID, item)
-			}
-		}
-		for (let item of selectedItems) {
-			let parentItem = null
-			if (item.isNote()) {
-				let pid = item.parentItemID
-				parentItem = pid ? Zotero.Items.get(pid) : null
-			} else if (item.isRegularItem()) {
-				parentItem = item
-			} else if (item.isAttachment()) {
-				let pid = item.parentItemID
-				parentItem = pid ? Zotero.Items.get(pid) : null
-			}
-			if (!parentItem || !parentItem.isRegularItem()) continue
-			if (seenParentIDs.has(parentItem.id)) continue
-			seenParentIDs.add(parentItem.id)
-
-			let mineruSource = selectedSources.get(parentItem.id) || null
-
-			// Find #MinerU-Parse attachment (Markdown file)
-			let attachmentIDs = parentItem.getAttachments()
-			for (let attachmentID of attachmentIDs) {
-				if (mineruSource) break
-				let attachmentItem = Zotero.Items.get(attachmentID)
-				if (!attachmentItem) continue
-				let tags = attachmentItem.getTags()
-				if (tags.some((t) => t.tag === "#MinerU-Parse")) {
-					mineruSource = attachmentItem
-					break
-				}
-			}
-
-			if (mineruSource) {
-				let hasTranslation = this.parentHasAttachmentWithTag(parentItem, "#MinerU-Translation")
-				if (!hasTranslation) {
-					tasks.push({ parentItem, mineruSource })
-				}
-			}
-		}
-		return tasks
+		return this.collectDerivedTasks(selectedItems, {
+			kind: "attachment",
+			tagName: "#MinerU-Translation"
+		});
 	},
 
 	async handleTranslateCommand({ window = null, selectedItems = null, task = null } = {}) {
@@ -3918,10 +3964,12 @@ Ensure the summary is accurate, concise, and faithful to the original content. D
 			return;
 		}
 		try {
+			let fieldLabel = isEn ? "Translation extra JSON parameters" : "翻译额外 JSON 参数";
 			llmSettings.translateRequestParams = this.parseOptionalJSONObject(
 				llmSettings.translateRequestJSON,
-				isEn ? "Translation extra JSON parameters" : "翻译额外 JSON 参数"
+				fieldLabel
 			);
+			this.mergeRequestPayload({}, llmSettings.translateRequestParams, ["model", "messages"], fieldLabel);
 		} catch (e) {
 			this.showAlert(window, "MinerU", e.message || String(e));
 			return;
@@ -3948,6 +3996,55 @@ Ensure the summary is accurate, concise, and faithful to the original content. D
 		let label = isEn ? "Unverified translation draft" : "未通过校验的译文";
 		return ["> **" + label + "**", ">", "> " + fence,
 			...draft.split(/\r\n?|\n/).map(line => "> " + line), "> " + fence].join("\n");
+	},
+
+	confirmResumeTranslation(window, title, completed, total) {
+		let isEn = this.isEnglishLocale();
+		let prompt = Services.prompt;
+		let flags = (prompt.BUTTON_POS_0 | prompt.BUTTON_POS_1 | prompt.BUTTON_POS_2) * prompt.BUTTON_TITLE_IS_STRING;
+		let choice = prompt.confirmEx(window || null, isEn ? "Resume translation" : "继续翻译",
+			isEn ? `${title}\n${completed}/${total} validated sections are saved locally. Resume without requesting them again?`
+				: `${title}\n本机已保存 ${completed}/${total} 段通过校验的译文。继续翻译将跳过这些段落。`,
+			flags, isEn ? "Resume" : "继续翻译", isEn ? "Cancel" : "取消",
+			isEn ? "Start over" : "从头翻译", null, {});
+		return choice === 0 ? "resume" : choice === 2 ? "restart" : "cancel";
+	},
+
+	async prepareTranslationProgress({ window, title, progress, parts, source, markdown, chunks, language, settings }) {
+		if (!this.translationProgress || chunks.length < 2 || !source.key) return {};
+		let isEn = this.isEnglishLocale();
+		let warned = false;
+		let warn = error => {
+			if (warned) return;
+			warned = true;
+			Zotero.logError(error);
+			progress.addDescription(isEn
+				? "Could not manage local translation progress. Check the Zotero profile folder."
+				: "无法读写或清理本机翻译进度，请检查 Zotero 配置文件夹。");
+		};
+		let store, restored;
+		try {
+			store = await this.translationProgress.open({ source, markdown, chunks, language, settings });
+			restored = await store.restore(parts);
+		} catch (error) {
+			parts.fill(null);
+			warn(error);
+			return {};
+		}
+		if (restored) {
+			let choice = this.confirmResumeTranslation(window, title, restored, chunks.length);
+			if (choice === "cancel") return { cancelled: true };
+			if (choice === "restart") {
+				parts.fill(null);
+				await store.reset().catch(warn);
+			} else {
+				progress.addDescription(isEn ? `Resumed ${restored}/${chunks.length} sections` : `已恢复 ${restored}/${chunks.length} 段译文`);
+			}
+		}
+		return {
+			save: (index, text) => store.save(index, text).catch(warn),
+			clear: () => store.clear().catch(warn)
+		};
 	},
 
 	async runTranslateTasks({ window, tasks, llmSettings, skipped = 0 }) {
@@ -3992,13 +4089,21 @@ Ensure the summary is accurate, concise, and faithful to the original content. D
 				// Output layout must not change request size or multiply translation calls.
 				let chunks = this.splitMarkdownIntoChunks(fullText, chunkSize);
 				let translatedParts = new Array(chunks.length).fill(null);
+				let checkpoint = await this.prepareTranslationProgress({
+					window, title, progress, parts: translatedParts, source: task.mineruSource,
+					markdown: sourceMarkdown, chunks, language, settings: llmSettings
+				});
+				if (checkpoint.cancelled) {
+					itemProgress.setText?.(`${title}（${isEn ? "Cancelled" : "已取消"}）`);
+					continue;
+				}
 				let rejectedDrafts = new Map();
-				let activeConcurrency = Math.min(translateConcurrency, chunks.length);
-				let pendingChunkIndexes = chunks.map((_chunk, index) => index);
+				let pendingChunkIndexes = chunks.map((_chunk, index) => index).filter(index => translatedParts[index] === null);
 				let retryRound = 0;
 				let savePartial = false;
 
 				while (pendingChunkIndexes.length) {
+					let activeConcurrency = Math.min(translateConcurrency, pendingChunkIndexes.length);
 					let batchLabel = retryRound
 						? (isEn ? `Retry round ${retryRound}` : `重试第 ${retryRound} 轮`)
 						: (isEn ? "Translating" : "翻译");
@@ -4010,6 +4115,7 @@ Ensure the summary is accurate, concise, and faithful to the original content. D
 						chunkIndexes: pendingChunkIndexes,
 						concurrency: activeConcurrency,
 						autoRetryCount: translateRetryCount,
+						onSuccess: checkpoint.save,
 						translateChunk: (chunk, chunkIndex, totalChunks, onRejectedDraft) => {
 							return this.callLLMForTranslation(chunk, language, llmSettings, chunkIndex + 1, totalChunks, onRejectedDraft);
 						},
@@ -4051,6 +4157,7 @@ Ensure the summary is accurate, concise, and faithful to the original content. D
 					});
 					if (failureAction === "save" && !task.saveResult) { savePartial = true; break; }
 					if (failureAction !== "retry") {
+						if (failureAction === "discard") await checkpoint.clear?.();
 						throw new Error(this.buildFailedChunkSummary(batchResult.failures, 10) || (isEn ? "Some sections failed to translate" : "部分段落翻译失败"));
 					}
 					pendingChunkIndexes = batchResult.failures.map((failure) => failure.chunkIndex);
@@ -4096,6 +4203,7 @@ Ensure the summary is accurate, concise, and faithful to the original content. D
 					language,
 					partial: savePartial ? { completed, total: chunks.length } : null
 				});
+				if (!savePartial) await checkpoint.clear?.();
 
 				if (typeof itemProgress.setText === "function") {
 					itemProgress.setText(`${title}（${savePartial ? (isEn ? "Partial translation saved" : "已保存部分译文") : (isEn ? "Done" : "完成")}）`);
@@ -4170,11 +4278,11 @@ Ensure the summary is accurate, concise, and faithful to the original content. D
 			totalChunks,
 			attempts,
 			rejectedDraft,
-			error: lastError || new Error("翻译失败")
+			error: lastError || new Error(this.isEnglishLocale() ? "Translation failed" : "翻译失败")
 		}
 	},
 
-	async translateChunksWithConcurrency({ chunks, chunkIndexes = null, concurrency, autoRetryCount, translateChunk, onProgress = null }) {
+	async translateChunksWithConcurrency({ chunks, chunkIndexes = null, concurrency, autoRetryCount, translateChunk, onSuccess = null, onProgress = null }) {
 		if (!Array.isArray(chunks) || !chunks.length) {
 			return { successes: new Map(), failures: [] }
 		}
@@ -4202,6 +4310,7 @@ Ensure the summary is accurate, concise, and faithful to the original content. D
 				})
 				if (result.ok) {
 					successes.set(chunkIndex, result.translated)
+					if (onSuccess) await onSuccess(chunkIndex, result.translated);
 				} else {
 					failures.push(result)
 				}
@@ -4530,7 +4639,8 @@ Ensure the summary is accurate, concise, and faithful to the original content. D
 		payload = this.mergeRequestPayload(
 			payload,
 			llmSettings.translateRequestParams,
-			["model", "messages"]
+			["model", "messages"],
+			this.isEnglishLocale() ? "Translation extra JSON parameters" : "翻译额外 JSON 参数"
 		)
 
 		let doFetch = async (signal) => {
@@ -4753,7 +4863,7 @@ Ensure the summary is accurate, concise, and faithful to the original content. D
 			: `未完成：${partial.completed}/${partial.total} 段已通过校验。引述框内的译文未通过校验。没有译文草稿的段落标为“未翻译”。`) : "";
 		await this.saveDocumentAttachment({
 			libraryID: parentItem.libraryID, parentItem,
-			title: `${partial ? `[未完成 ${partial.completed}/${partial.total}] ` : ""}Translation (${language}) - ${this.getItemFileStem(sourceAttachment, "document")}`,
+			title: `${partial ? (isEn ? `[Incomplete ${partial.completed}/${partial.total}] ` : `[未完成 ${partial.completed}/${partial.total}] `) : ""}Translation (${language}) - ${this.getItemFileStem(sourceAttachment, "document")}`,
 			markdown: translatedText, images, pairs,
 			format: settings.outputFormat, imageMode: settings.outputFormat === "html" ? "inline" : "folder", tag,
 			notice, derivedSourceKey: sourceAttachment?.key

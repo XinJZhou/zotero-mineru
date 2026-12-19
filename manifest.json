@@ -1,7 +1,7 @@
 {
 	"manifest_version": 2,
 	"name": "Zotero MinerU Parser",
-	"version": "0.1.89",
+	"version": "0.1.91",
 	"description": "Parse PDF attachments with MinerU API and save results as Markdown",
 	"author": "XinJZhou",
 	"homepage_url": "https://github.com/XinJZhou/zotero-mineru",

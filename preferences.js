@@ -739,7 +739,7 @@ var ZoteroMineruPreferences = {
 				testButton.addEventListener("click", () => {
 					this.testConnection().catch((e) => {
 						Zotero.logError(e);
-						this.setStatus(`测试失败: ${e.message || e}`, true);
+						this.setStatus((this.isEnglishLocale() ? "Test failed: " : "测试失败: ") + (e.message || e), true);
 					});
 				});
 			}
@@ -748,7 +748,7 @@ var ZoteroMineruPreferences = {
 				testLLMButton.addEventListener("click", () => {
 					this.testLLMConnection().catch((e) => {
 						Zotero.logError(e);
-						this.setStatus(`LLM 测试失败: ${e.message || e}`, true);
+						this.setStatus((this.isEnglishLocale() ? "LLM test failed: " : "LLM 测试失败: ") + (e.message || e), true);
 					});
 				});
 			}
@@ -768,7 +768,7 @@ var ZoteroMineruPreferences = {
 		}
 		catch (e) {
 			Zotero.logError(e);
-			this.setStatus(`设置页初始化失败: ${e.message || e}`, true);
+			this.setStatus((this.isEnglishLocale() ? "Failed to initialize settings page: " : "设置页初始化失败: ") + (e.message || e), true);
 		}
 	}
 };

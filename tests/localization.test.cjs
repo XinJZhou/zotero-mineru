@@ -60,3 +60,73 @@ test('Locale detection and English translations for menus and preferences', () =
     assert.equal(declarations[0].split('.label = ')[1].trim(), reparseMenu.label);
   }
 });
+
+test('English locale uses localized runtime errors, active-task alerts and partial translation titles', async () => {
+  const mineruSource = fs.readFileSync(path.join(__dirname, '../mineru.js'), 'utf8');
+  const enContext = {
+    URL, Headers, AbortController, Uint8Array, setTimeout, clearTimeout,
+    Zotero: {
+      locale: 'en-US',
+      debug() {},
+      logError() {},
+      Prefs: { get: () => "", set: () => {} }
+    }
+  };
+  vm.createContext(enContext);
+  vm.runInContext(mineruSource, enContext);
+  const m = enContext.ZoteroMineru;
+
+  // Active task alert in English
+  const alerts = [];
+  m.showAlert = (_win, title, message) => alerts.push({ title, message });
+  m.activeTaskKeys.add('summary:1');
+  await m.runTaskBatch('summary', [{ parentItem: { id: 1 } }], null, async () => {});
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].title, 'MinerU Task In Progress');
+  assert(!/[\u4e00-\u9fff]/.test(alerts[0].message));
+
+  // Extra JSON reserved field error accurately names summary vs translation
+  assert.throws(
+    () => m.mergeRequestPayload({}, { model: 'x' }, ['model', 'messages'], 'Summary extra JSON parameters'),
+    /Summary extra JSON parameters cannot override reserved fields: model, messages/
+  );
+  assert.throws(
+    () => m.parseOptionalJSONObject('{bad', 'Summary extra JSON parameters'),
+    /Summary extra JSON parameters is not valid JSON/
+  );
+
+  // Timeout and user-facing error formatting in English
+  await assert.rejects(
+    m.withTimeout(() => new Promise(() => {}), 10, 'Translation request'),
+    error => {
+      assert.match(error.message, /^Translation request timed out/);
+      const formatted = m.formatUserFacingError(error);
+      assert.match(formatted, /Try reducing "Translation Concurrency"/);
+      assert(!/[\u4e00-\u9fff]/.test(formatted));
+      return true;
+    }
+  );
+
+  // Long summary non-convergence error in English
+  m.callLLMForSummary = async text => text;
+  await assert.rejects(
+    m.summarizeFullDocument('A'.repeat(61000), {}, 'English'),
+    error => /did not shorten/.test(error.message) && !/[\u4e00-\u9fff]/.test(error.message)
+  );
+
+  // Partial translation title prefix in English
+  let savedTitle = '';
+  m.saveDocumentAttachment = async options => { savedTitle = options.title; };
+  m.tagResultParent = async () => {};
+  await m.saveTranslationAsMarkdownAttachment({
+    parentItem: { libraryID: 1 },
+    sourceAttachment: { key: 'SRC1', getField: () => 'Paper' },
+    translatedText: 'Text',
+    language: 'English',
+    images: [],
+    settings: { outputFormat: 'md' },
+    partial: { completed: 1, total: 2 }
+  });
+  assert(savedTitle.startsWith('[Incomplete 1/2] Translation (English)'), savedTitle);
+  assert(!/[\u4e00-\u9fff]/.test(savedTitle));
+});

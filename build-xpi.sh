@@ -19,6 +19,7 @@ FILES=(
   manifest.json
   bootstrap.js
   mineru.js
+  translation-progress.js
   full-text-results.js
   full-text-editor.js
   full-text-dock.js

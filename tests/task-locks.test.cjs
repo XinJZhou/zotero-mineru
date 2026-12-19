@@ -289,3 +289,100 @@ test('menu definitions hide active tasks and enable unrelated or newly released 
   await running;
   assert.equal(translate.getTasks(selected).length, 1);
 });
+
+test('summary and translation menus deduplicate per source PDF while preserving legacy results', () => {
+  const items = new Map();
+  const context = {
+    Zotero: {
+      debug() {}, logError() {},
+      Items: {
+        get: id => items.get(id),
+        getByLibraryAndKey: (libraryID, key) => [...items.values()].find(item => item.libraryID === libraryID && item.key === key)
+      }
+    }
+  };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../mineru.js'), 'utf8'), context);
+  const m = context.ZoteroMineru;
+  function createAttachment(id, fileName, isPDF) {
+    const tags = new Map(isPDF ? [] : [['#MinerU-Parse', 0]]);
+    const item = {
+      id, key: String(id).padStart(8, '0'), libraryID: 1, parentItemID: 1, relatedItems: [],
+      getFilePath: () => `/storage/${id}/${fileName}`, getField: () => fileName,
+      getTags: () => [...tags].map(([tag, type]) => ({ tag, type })),
+      addTag(tag, type) { tags.set(tag, type); return true; },
+      isAttachment: () => true, isPDFAttachment: () => isPDF, isRegularItem: () => false, isNote: () => false,
+      attachmentContentType: isPDF ? 'application/pdf' : 'text/markdown'
+    };
+    items.set(id, item);
+    return item;
+  }
+  const notes = [];
+  const parent = {
+    id: 1, isPDFAttachment: () => false, isRegularItem: () => true, isAttachment: () => false, isNote: () => false,
+    getAttachments: () => [...items.values()].filter(item => item.parentItemID === 1 && !item.deleted && item.isAttachment()).map(item => item.id),
+    getNotes: () => notes.filter(note => !note.deleted).map(note => note.id)
+  };
+  items.set(parent.id, parent);
+
+  const pdfA = createAttachment(2, 'Main.pdf', true);
+  const pdfB = createAttachment(3, 'Supplement.pdf', true);
+  const parseA1 = createAttachment(4, 'MinerU Parse - Main.md', false);
+  const parseA2 = createAttachment(5, 'MinerU Parse - Main v2.md', false);
+  const parseB = createAttachment(6, 'MinerU Parse - Supplement.md', false);
+  parseA1.dateAdded = '2026-01-01';
+  parseA2.dateAdded = '2026-01-02';
+  parseA1.addTag(m.PARSE_SOURCE_TAG_PREFIX + pdfA.key, 1);
+  parseA2.addTag(m.PARSE_SOURCE_TAG_PREFIX + pdfA.key, 1);
+  parseB.addTag(m.PARSE_SOURCE_TAG_PREFIX + pdfB.key, 1);
+
+  const summaryA1 = {
+    id: 20, libraryID: 1, parentItemID: parent.id, isNote: () => true, isAttachment: () => false, isRegularItem: () => false,
+    getTags: () => [{ tag: '#MinerU-Summary' }, { tag: m.DERIVED_SOURCE_TAG_PREFIX + parseA1.key }]
+  };
+  notes.push(summaryA1);
+  items.set(summaryA1.id, summaryA1);
+  const translationA1 = createAttachment(21, 'Translation - Main.md', false);
+  translationA1.getTags = () => [{ tag: '#MinerU-Translation' }, { tag: m.DERIVED_SOURCE_TAG_PREFIX + parseA1.key }];
+
+  // Derived result on parseA1 blocks parseA1 and pdfA, but allows parseB, pdfB, parent (picking parseB), and explicit parseA2.
+  assert.equal(m.collectSummaryTasks([parseA1]).length, 0);
+  assert.equal(m.collectSummaryTasks([pdfA]).length, 0);
+  assert.equal(m.collectSummaryTasks([parseB])[0].mineruSource, parseB);
+  assert.equal(m.collectSummaryTasks([pdfB])[0].mineruSource, parseB);
+  assert.equal(m.collectSummaryTasks([parent])[0].mineruSource, parseB);
+  assert.equal(m.collectSummaryTasks([parseA2])[0].mineruSource, parseA2);
+
+  assert.equal(m.collectTranslateTasks([parseA1]).length, 0);
+  assert.equal(m.collectTranslateTasks([pdfA]).length, 0);
+  assert.equal(m.collectTranslateTasks([parseB])[0].mineruSource, parseB);
+  assert.equal(m.collectTranslateTasks([pdfB])[0].mineruSource, parseB);
+  assert.equal(m.collectTranslateTasks([parent])[0].mineruSource, parseB);
+  assert.equal(m.collectTranslateTasks([parseA2])[0].mineruSource, parseA2);
+
+  // Legacy parent-level results without a derived source tag still block duplicates.
+  const legacyNote = {
+    id: 22, libraryID: 1, parentItemID: parent.id, isNote: () => true, isAttachment: () => false, isRegularItem: () => false,
+    getTags: () => [{ tag: '#MinerU-Summary' }]
+  };
+  notes.push(legacyNote);
+  items.set(legacyNote.id, legacyNote);
+  assert.equal(m.collectSummaryTasks([parent]).length, 0);
+  assert.equal(m.collectSummaryTasks([parseB]).length, 0);
+});
+
+test('removeFromWindow cleans up all legacy XUL menu items including reparse', () => {
+  const { m } = harness();
+  const removed = [];
+  const win = {
+    ZoteroMineru: m,
+    document: {
+      getElementById: id => ({ remove: () => removed.push(id) })
+    }
+  };
+  m.removeFromWindow(win);
+  assert.equal(win.ZoteroMineru, undefined);
+  for (const id of [m.ROOT_MENU_ID, m.CONTEXT_MENU_ID, m.REPARSE_MENU_ID, m.MARKDOWN_NOTE_MENU_ID, m.SUMMARY_MENU_ID, m.TRANSLATE_MENU_ID]) {
+    assert(removed.includes(id), `expected ${id} to be removed`);
+  }
+});

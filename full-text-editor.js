@@ -491,7 +491,9 @@ var ZoteroMineruFullTextEditor = class {
 
 	inline(node) {
 		if (node.nodeType === 3) {
-			return node.data.replaceAll("\u00a0", " ").replace(/[&\\`*_\[\]|><$]/g, char => this.escapePunctuation(char));
+			return node.data.replaceAll("\u00a0", " ")
+				.replace(/[&\\`*_\[\]|><$]/g, char => this.escapePunctuation(char))
+				.replace(/~~/g, "&#126;&#126;");
 		}
 		if (node.nodeType !== 1) return "";
 		if (node.dataset?.mineruMath) return node.dataset.mineruMath;
@@ -513,8 +515,35 @@ var ZoteroMineruFullTextEditor = class {
 			let fence = "`".repeat(Math.max(1, ...Array.from(value.matchAll(/`+/g), ([run]) => run.length + 1)));
 			return fence + value + fence;
 		}
-		if (this.inlineTags.has(tag)) return "<" + tag + ">" + text + "</" + tag + ">";
+		if (this.inlineTags.has(tag)) return this.formatInlineTag(node, tag, text);
 		return text;
+	}
+
+	formatInlineTag(node, tag, text) {
+		let delimiter = tag === "b" || tag === "strong" ? "**"
+			: tag === "i" || tag === "em" ? "*"
+			: tag === "s" ? "~~" : "";
+		if (!delimiter || text.includes("\n")) return "<" + tag + ">" + text + "</" + tag + ">";
+		let [, leading, core, trailing] = text.match(/^(\s*)([\s\S]*?)(\s*)$/);
+		if (!core) return text;
+		let markerChar = delimiter[0];
+		let conflictsWith = sibling => {
+			if (!sibling || sibling.nodeType !== 1) return false;
+			let name = ["strike", "del"].includes(sibling.localName) ? "s" : sibling.localName;
+			return markerChar === "*" ? ["b", "strong", "i", "em"].includes(name) : name === "s";
+		};
+		if ((!leading && conflictsWith(node.previousSibling)) || (!trailing && conflictsWith(node.nextSibling))) {
+			return "<" + tag + ">" + text + "</" + tag + ">";
+		}
+		if ((delimiter === "**" && /^\*[^*]+\*$/.test(core)) || (delimiter === "*" && /^\*\*[^*]+\*\*$/.test(core))) {
+			let inner = core.slice(delimiter === "**" ? 1 : 2, delimiter === "**" ? -1 : -2);
+			return leading + "***" + inner + "***" + trailing;
+		}
+		let unsafeCore = core.startsWith(markerChar) || core.endsWith(markerChar)
+			|| (delimiter.length > 1 && core.includes(delimiter))
+			|| (delimiter === "*" && core.includes("*"));
+		if (unsafeCore) return "<" + tag + ">" + text + "</" + tag + ">";
+		return leading + delimiter + core + delimiter + trailing;
 	}
 
 	inlineTags = new Set(["b", "strong", "i", "em", "u", "s", "sub", "sup"]);

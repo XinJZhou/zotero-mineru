@@ -70,6 +70,8 @@ async function startup({ id, version, rootURI }) {
 	}
 	
 	Services.scriptloader.loadSubScript(rootURI + 'mineru.js');
+	Services.scriptloader.loadSubScript(rootURI + 'translation-progress.js');
+	ZoteroMineru.translationProgress = ZoteroMineruTranslationProgress;
 	Services.scriptloader.loadSubScript(rootURI + 'full-text-results.js');
 	Services.scriptloader.loadSubScript(rootURI + 'full-text-editor.js');
 	Services.scriptloader.loadSubScript(rootURI + 'full-text-dock.js');

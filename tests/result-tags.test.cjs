@@ -84,6 +84,13 @@ for (const [name, tag, save] of cases) {
   });
 }
 
+test('a converted note records its exact parse attachment', async () => {
+  const { m, source, parent, children } = fixture();
+  source.key = 'PARSE123';
+  await m.saveResultAsNote({ attachment: source, parentItem: parent, parsedResult: { markdownText: 'Hello' } });
+  assert(children.at(-1).tags.has('#MinerU-DerivedFrom:PARSE123'));
+});
+
 test('standalone parse results still save without a literature parent', async () => {
   for (const [, , save] of cases.slice(0, 3)) {
     const f = fixture();

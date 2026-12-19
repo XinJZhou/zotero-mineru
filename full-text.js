@@ -329,7 +329,7 @@ var ZoteroMineruFullText = class {
 			let state = await this.results.read(result, mode, win);
 			let html = await this.results.preview(state);
 			if (request !== view.request) return;
-			this.display(view, html, state.path, mode === "summary" ? result : null);
+			this.display(view, html, state.markdownPath || state.path, mode === "summary" ? result : null);
 			status.textContent = [message, pending && strings.working, parentOnly && strings.parentResult,
 				mode === "translate" && results.partial && strings.partial, preview.hidden && strings.empty,
 				!this.results.canEdit(result) && strings.readonly].filter(Boolean).join(" ");
@@ -539,8 +539,12 @@ var ZoteroMineruFullText = class {
 				let safe = this.plugin.isSafeDocumentURL(src, true);
 				let key = note && node.getAttribute("data-attachment-key");
 				let imageURL = "";
-				if (safe && path && /^images\/[^:/?#]+\.(?:png|jpe?g|gif|webp|bmp|tiff?|svg)$/i.test(src)) {
-					let localImage = this.plugin.resolveStoredAttachmentImagePath(path, src);
+				if (safe && path && !/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(src) &&
+					this.plugin.guessMimeType(this.plugin.normalizeArchiveReference(src)).startsWith("image/")) {
+					let localImage = "";
+					try {
+						localImage = this.plugin.resolveStoredAttachmentImagePath(path, src);
+					} catch (_) {}
 					if (localImage) imageURL = Services.io.newFileURI(Zotero.File.pathToFile(localImage)).spec;
 				} else if (safe && (clipboard ? /^data:image\/(?:png|jpe?g|gif|webp|bmp);base64,/i : /^data:image\//i).test(src)) {
 					imageURL = src;

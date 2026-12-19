@@ -75,7 +75,7 @@ var ZoteroMineruFullTextResults = class {
 
 	async embedImages(markdown, filePath) {
 		let { markdownText, embeddedImages } = await this.plugin.inlineStoredImagesInMarkdownAttachment({ markdownText: markdown, markdownPath: filePath });
-		let images = new Map(embeddedImages.map(({ marker, dataURI }) => [marker, dataURI]));
+		let images = new Map(embeddedImages.map(image => [image.marker, this.plugin.imageDataURI(image)]));
 		return this.plugin.replaceOutsideMarkdownLiterals(markdownText, /zotero-mineru-image:\/\/img-\d+/g,
 			match => images.get(match[0]) || match[0]);
 	}
@@ -84,9 +84,9 @@ var ZoteroMineruFullTextResults = class {
 		if (typeof state.html === "string") return state.html;
 		let source = state.markdown;
 		try {
-			return this.plugin.renderDocumentBody(await this.embedImages(source, state.markdownPath || state.path));
+			return this.plugin.renderDocumentBody(source);
 		} catch (error) {
-			this.plugin.log(`Rendering MinerU preview without local figures: ${error}`);
+			this.plugin.log(`Rendering MinerU preview with basic markup: ${error}`);
 			return this.plugin.renderHTMLMath(this.plugin.convertMarkdownToBasicHTML(source));
 		}
 	}
@@ -222,7 +222,26 @@ var ZoteroMineruFullTextResults = class {
 		item.addTag(prefix + sourceItem.key, 1);
 	}
 
+	extractStoredImageNames(markdown) {
+		let names = new Set();
+		let text = String(markdown || "");
+		let collect = raw => {
+			let normalized = this.plugin.normalizeArchiveReference(raw);
+			let match = normalized.match(/^images\/([^/]+)$/i);
+			if (match) names.add(match[1]);
+		};
+		let literals = this.plugin.getMarkdownLiteralRanges(text);
+		for (let match of this.plugin.matchesOutsideMarkdownLiterals(text, /!\[[^\]]*\]\(([^)]+)\)/g, literals)) {
+			collect(this.plugin.parseMarkdownImageTarget(match[1]).url);
+		}
+		for (let match of this.plugin.matchesOutsideMarkdownLiterals(text, /<img\b[^>]*\bsrc=(["'])([^"']+)\1/gi, literals)) {
+			collect(match[2]);
+		}
+		return names;
+	}
+
 	async replaceTranslation(item, state, { parentItem, sourceAttachment, translatedText, images, settings, pairs }) {
+		let oldImages = state.dom ? new Set() : this.extractStoredImageNames(state.stored);
 		let { content, fileMap } = this.plugin.prepareDocumentAttachment({
 			title: state.title || item.getField("title"), markdown: translatedText, images, pairs,
 			format: settings.outputFormat, imageMode: settings.outputFormat === "html" ? "inline" : "folder",
@@ -247,5 +266,17 @@ var ZoteroMineruFullTextResults = class {
 				}
 			}
 		});
+		for (let name of oldImages) {
+			if (fileMap.has(name)) continue;
+			let oldPath;
+			try {
+				oldPath = this.plugin.resolveStoredAttachmentImagePath(state.path, "images/" + name);
+			} catch (_) {
+				continue;
+			}
+			if (oldPath) {
+				await IOUtils.remove(oldPath).catch(error => Zotero.logError(error));
+			}
+		}
 	}
 };
