@@ -16,6 +16,14 @@ function ensureAbortController(win) {
 	}
 }
 
+function loadPluginScript(url, target = globalThis) {
+	if (Services.scriptloader.loadSubScriptWithOptions) {
+		Services.scriptloader.loadSubScriptWithOptions(url, { target, allowUnsafeURL: true });
+	} else {
+		Services.scriptloader.loadSubScript(url, target);
+	}
+}
+
 function install() {
 	log("Installed");
 }
@@ -69,13 +77,13 @@ async function startup({ id, version, rootURI }) {
 		Zotero.logError(e);
 	}
 	
-	Services.scriptloader.loadSubScript(rootURI + 'mineru.js');
-	Services.scriptloader.loadSubScript(rootURI + 'translation-progress.js');
+	loadPluginScript(rootURI + 'mineru.js');
+	loadPluginScript(rootURI + 'translation-progress.js');
 	ZoteroMineru.translationProgress = ZoteroMineruTranslationProgress;
-	Services.scriptloader.loadSubScript(rootURI + 'full-text-results.js');
-	Services.scriptloader.loadSubScript(rootURI + 'full-text-editor.js');
-	Services.scriptloader.loadSubScript(rootURI + 'full-text-dock.js');
-	Services.scriptloader.loadSubScript(rootURI + 'full-text.js');
+	loadPluginScript(rootURI + 'full-text-results.js');
+	loadPluginScript(rootURI + 'full-text-editor.js');
+	loadPluginScript(rootURI + 'full-text-dock.js');
+	loadPluginScript(rootURI + 'full-text.js');
 	ZoteroMineru.init({ id, version, rootURI });
 	ZoteroMineru.addToAllWindows();
 	ZoteroMineru.fullText = new ZoteroMineruFullText(ZoteroMineru);
@@ -87,6 +95,14 @@ function onMainWindowLoad({ window }) {
 	ensureAbortController(window);
 	ZoteroMineru.addToWindow(window);
 	ZoteroMineru.fullText?.dock.addToWindow(window);
+}
+
+function onLibraryViewLoad({ window, libraryView }) {
+	ZoteroMineru?.fullText?.dock.addLibraryView(window, libraryView);
+}
+
+function onLibraryViewUnload({ window, libraryView }) {
+	ZoteroMineru?.fullText?.dock.removeLibraryView(window, libraryView);
 }
 
 function onMainWindowUnload({ window }) {

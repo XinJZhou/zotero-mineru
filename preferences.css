@@ -167,7 +167,7 @@
 }
 
 .mineru-pane input:disabled,
-.mineru-pane menulist[disabled="true"],
+.mineru-pane menulist[disabled]:not([disabled="false"]),
 .mineru-pane menulist:disabled {
 	border-color: var(--mineru-border);
 	background-color: var(--mineru-subtle);

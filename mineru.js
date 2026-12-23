@@ -201,7 +201,9 @@ ZoteroMineru = {
 								}
 							},
 							onCommand: (_event, context) => {
-								let window = context?.menuElem?.ownerGlobal
+								let window = context?.menuElem?.documentGlobal
+									|| context?.menuElem?.ownerDocument?.defaultView
+									|| context?.menuElem?.ownerGlobal
 									|| Zotero.getMainWindows?.()?.[0]
 									|| null;
 								let selectedItems = Array.isArray(context?.items) ? context.items : null;
@@ -3291,7 +3293,7 @@ ZoteroMineru = {
 		return html.replace(/<(span|pre) class="math">([\s\S]*?)<\/\1>/g, (_match, tag, encoded) => {
 			if (!this.mathRenderer) {
 				let scope = {};
-				Services.scriptloader.loadSubScript(this.rootURI + "vendor/katex/katex.min.js", scope);
+				loadPluginScript(this.rootURI + "vendor/katex/katex.min.js", scope);
 				this.mathRenderer = scope.katex;
 			}
 			let displayMode = tag === "pre";

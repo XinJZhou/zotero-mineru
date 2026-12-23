@@ -1,11 +1,11 @@
 # Zotero MinerU Plugin
 
-Zotero 8/9/10 插件，调用 MinerU 官方 API 解析 PDF，始终保存原始 Markdown，并支持可选 HTML、Markdown 转笔记、LLM 总结和翻译。v0.1.76 支持按源 PDF 去重和重新解析，并保留 HTML 改名后读取原始 Markdown 的能力。版本号以 manifest.json 为准。
+Zotero 8/9/10/11 插件，调用 MinerU 官方 API 解析 PDF，始终保存原始 Markdown，并支持可选 HTML、Markdown 转笔记、LLM 总结和翻译。v0.1.76 支持按源 PDF 去重和重新解析，并保留 HTML 改名后读取原始 Markdown 的能力。版本号以 manifest.json 为准。
 
 ## 项目结构
 
 ```
-manifest.json          # 插件元数据 (Zotero 8.0 到 10.0.*, ID: zotero-mineru@example.com)
+manifest.json          # 插件元数据 (Zotero 8.0 到 11.*, ID: zotero-mineru@example.com)
 bootstrap.js           # 插件生命周期入口 (install/startup/shutdown/uninstall)
 mineru.js              # 核心业务逻辑（解析、总结、翻译、附件保存与 HTML 渲染）
 preferences.js         # 设置面板控制 (加载/保存/连接测试)
@@ -94,13 +94,13 @@ Windows 缺少 Bash / bsdtar 时，可用 Python `zipfile` 按 `build-xpi.sh` �
 ### 插件加载流程
 
 1. `bootstrap.js` → 注册偏好面板（3 种策略依次回退）
-2. `Services.scriptloader.loadSubScript()` 加载 `mineru.js`
+2. `loadPluginScript()` 加载 `mineru.js`
 3. `ZoteroMineru.init()` → `addToAllWindows()` → 注册右键菜单
 4. `ZoteroMineru.main()` 异步启动
 
 ### 菜单注册（双轨制）
 
-- **Zotero 8/9/10 MenuManager**（主路径）使用 `Zotero.MenuManager.registerMenu()` 注册 `ROOT_MENU_ID`，包含解析、重新解析、Markdown 转笔记、总结和翻译。
+- **Zotero 8/9/10/11 MenuManager**（主路径）使用 `Zotero.MenuManager.registerMenu()` 注册 `ROOT_MENU_ID`，包含解析、重新解析、Markdown 转笔记、总结和翻译。
 - **XUL 回退**（旧版兼容）：`createXULElement("menu")` + `menupopup` + `popupshowing` 事件
 
 上下文菜单包含一个父菜单和五个子项。

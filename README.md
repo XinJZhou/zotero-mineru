@@ -2,7 +2,7 @@
 
 [中文说明](README.zh-CN.md)
 
-A Zotero 8/9/10 plugin that sends PDF attachments to the MinerU API, saves parsed results back to Zotero as Markdown or HTML attachments, and supports AI summary and AI translation workflows.
+A Zotero 8/9/10/11 plugin that sends PDF attachments to the MinerU API, saves parsed results back to Zotero as Markdown or HTML attachments, and supports AI summary and AI translation workflows.
 
 ## Features
 
@@ -32,7 +32,7 @@ A Zotero 8/9/10 plugin that sends PDF attachments to the MinerU API, saves parse
 
 ## Requirements
 
-- Zotero `8.0` to `10.0.*`
+- Zotero `8.0` to `11.*`
 - A valid MinerU API token
 - Optional LLM API credentials for summary and translation features
 

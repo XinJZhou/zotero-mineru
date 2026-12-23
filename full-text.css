@@ -1,7 +1,7 @@
-#zotero-item-pane[data-mineru-full-text] > #zotero-item-pane-content,
+:is(#zotero-item-pane, .zotero-item-pane)[data-mineru-full-text] > :is(#zotero-item-pane-content, .zotero-item-pane-content),
 #zotero-context-pane-inner[data-mineru-full-text] > #zotero-context-pane-deck,
-#zotero-item-pane[collapsed="true"] > .mineru-full-text-page,
-#zotero-context-pane[collapsed="true"] .mineru-full-text-page,
+:is(#zotero-item-pane, .zotero-item-pane)[collapsed]:not([collapsed="false"]) > .mineru-full-text-page,
+#zotero-context-pane[collapsed]:not([collapsed="false"]) .mineru-full-text-page,
 .mineru-full-text-page[hidden],
 .mineru-full-text-tab-wrapper[hidden] {
 	display: none !important;

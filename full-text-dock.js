@@ -33,7 +33,7 @@ var ZoteroMineruFullTextDock = class {
 		style.rel = "stylesheet";
 		style.href = this.fullText.plugin.rootURI + "full-text.css";
 		doc.documentElement.append(style);
-		let state = { win, style };
+		let state = { win, style, libraries: new Map() };
 		this.windows.set(win, state);
 		state.onUnload = () => this.removeFromWindow(win);
 		win.addEventListener("unload", state.onUnload, { once: true });
@@ -41,34 +41,19 @@ var ZoteroMineruFullTextDock = class {
 			this.attachStandalone(state);
 			return state;
 		}
+		let pane = win.ZoteroPane;
+		for (let view of pane?.libraryViews || []) {
+			if (view.loaded) this.addLibraryView(win, view);
+		}
 		let attach = () => {
-			let library = doc.getElementById("zotero-item-pane-content");
-			let libraryNav = doc.getElementById("zotero-view-item-sidenav");
+			// Zotero 8–10 have one library per window. In 11 a reader can exist alone.
+			if (pane && !pane.libraryViews) this.addLibraryView(win, pane);
 			let reader = doc.getElementById("zotero-context-pane-deck");
 			let readerNav = doc.getElementById("zotero-context-pane-sidenav");
-			if (!library || !libraryNav || !reader || !readerNav) return false;
-			state.library = this.attach(library, libraryNav, "library", state);
-			state.reader = this.attach(reader, readerNav, "reader", state);
-			let pane = win.ZoteroPane;
-			let itemSelected = pane?.itemSelected;
-			if (itemSelected) {
-				let dock = this;
-				let wrapped = function (...args) {
-					let result = itemSelected.apply(this, args);
-					try {
-						if (dock.windows.has(win) && state.library.active) dock.sync(state);
-					} catch (error) {
-						Zotero.logError(error);
-					}
-					return result;
-				};
-				pane.itemSelected = wrapped;
-				state.restoreSelection = () => {
-					if (pane.itemSelected === wrapped) pane.itemSelected = itemSelected;
-				};
-			}
+			if (!reader || !readerNav) return false;
+			if (!state.reader) state.reader = this.attach(reader, readerNav, "reader", state);
 			this.sync(state);
-			return true;
+			return !!pane?.libraryViews || state.libraries.size > 0;
 		};
 		if (!attach()) {
 			state.observer = new win.MutationObserver(() => {
@@ -79,20 +64,59 @@ var ZoteroMineruFullTextDock = class {
 		return state;
 	}
 
+	addLibraryView(win, view) {
+		let state = this.windows.get(win);
+		if (!state || state.libraries.has(view)) return;
+		let lookup = id => view === win.ZoteroPane ? win.document.getElementById(id) : view.getElement(id);
+		let deck = lookup("zotero-item-pane-content");
+		let nav = lookup("zotero-view-item-sidenav");
+		if (!deck || !nav) return;
+		let dock = this.attach(deck, nav, "library", state);
+		dock.view = view;
+		state.libraries.set(view, dock);
+		let original = view.itemSelected;
+		if (!original) return;
+		let wrapped = (...args) => {
+			let result = original.apply(view, args);
+			try {
+				if (dock.active) this.sync(state, [dock]);
+			} catch (error) {
+				Zotero.logError(error);
+			}
+			return result;
+		};
+		view.itemSelected = wrapped;
+		dock.restoreSelection = () => {
+			if (view.itemSelected === wrapped) view.itemSelected = original;
+		};
+	}
+
+	removeLibraryView(win, view) {
+		let state = this.windows.get(win);
+		let dock = state?.libraries.get(view);
+		if (!dock) return;
+		state.libraries.delete(view);
+		this.detach(dock);
+	}
+
+	detach(dock) {
+		dock.restoreSelection?.();
+		this.setActive(dock, false);
+		dock.nav.removeEventListener("click", dock.onNativeTab, true);
+		dock.nav.removeEventListener("keydown", dock.onNativeTab, true);
+		this.fullText.unmount(dock.page);
+		dock.page.remove();
+		dock.wrapper.remove();
+	}
+
 	removeFromWindow(win) {
 		let state = this.windows.get(win);
 		if (!state) return;
 		this.windows.delete(win);
 		state.observer?.disconnect();
-		state.restoreSelection?.();
 		win.removeEventListener("unload", state.onUnload);
-		for (let dock of [state.library, state.reader, state.standalone].filter(Boolean)) {
-			this.setActive(dock, false);
-			dock.nav.removeEventListener("click", dock.onNativeTab, true);
-			dock.nav.removeEventListener("keydown", dock.onNativeTab, true);
-			this.fullText.unmount(dock.page);
-			dock.page.remove();
-			dock.wrapper.remove();
+		for (let dock of [...state.libraries.values(), state.reader, state.standalone]) {
+			if (dock) this.detach(dock);
 		}
 		state.standalone?.host.remove();
 		state.style.remove();
@@ -119,7 +143,7 @@ var ZoteroMineruFullTextDock = class {
 		let make = name => doc.createElementNS(this.fullText.htmlNS, name);
 		let page = make("div");
 		page.className = "mineru-full-text-page";
-		page.id = "mineru-full-text-page-" + kind;
+		page.id = "mineru-full-text-page-" + (kind === "library" ? deck.id : kind);
 		page.hidden = true;
 		page.setAttribute("role", "tabpanel");
 		page.setAttribute("aria-label", this.fullText.strings.title);
@@ -158,7 +182,8 @@ var ZoteroMineruFullTextDock = class {
 	selectedItem(dock) {
 		let win = dock.state.win;
 		if (dock.kind === "library") {
-			let items = win.ZoteroPane?.getSelectedItems?.() || [];
+			let source = dock.view === win.ZoteroPane ? dock.view : dock.view.itemsView;
+			let items = source?.getSelectedItems?.() || [];
 			return items.length === 1 ? this.fullText.resolveItem(items[0]) : null;
 		}
 		let tabID = win.Zotero_Tabs?.selectedID;
@@ -168,10 +193,10 @@ var ZoteroMineruFullTextDock = class {
 		return item?.isPDFAttachment() && !item.deleted ? item : null;
 	}
 
-	sync(state) {
-		for (let dock of [state.library, state.reader, state.standalone].filter(Boolean)) {
+	sync(state, docks = [this.activeLibrary(state), state.reader, state.standalone]) {
+		for (let dock of docks.filter(Boolean)) {
+			if (dock.kind === "reader" && this.isLibrary(state.win)) continue;
 			let item = this.selectedItem(dock);
-			if (dock.kind === "reader" && state.win.Zotero_Tabs?.selectedType === "library") continue;
 			dock.wrapper.hidden = dock.kind !== "library" && !item;
 			if (!dock.active) continue;
 			if (dock.kind !== "library" && !item) this.setActive(dock, false);
@@ -183,10 +208,19 @@ var ZoteroMineruFullTextDock = class {
 		}
 	}
 
+	activeLibrary(state) {
+		let pane = state.win.ZoteroPane;
+		return state.libraries.get(pane?.libraryView || pane);
+	}
+
+	isLibrary(win) {
+		return win.Zotero_Tabs?.selectedIsLibrary ?? (win.Zotero_Tabs?.selectedType === "library");
+	}
+
 	open(win, item) {
 		if (!win || !item) return;
 		let state = this.addToWindow(win);
-		let dock = state?.standalone || (win.Zotero_Tabs?.selectedType === "library" ? state?.library : state?.reader);
+		let dock = state?.standalone || (this.isLibrary(win) ? this.activeLibrary(state) : state.reader);
 		if (dock) this.show(dock, item);
 	}
 
